@@ -1,0 +1,15 @@
+# Core runtime
+numpy>=1.24
+Pillow>=10.0
+
+# Optional: Linux FUSE read-only mount
+mfusepy>=3.0
+
+# Optional: Desktop PySide6 GUI
+PySide6>=6.6
+
+# Optional: NRef v2 PyTorch training / GPU inference
+torch>=2.2
+
+# Optional: Public benchmark runner (SSIMULACRA 2 Gaussian pyramid)
+opencv-python-headless>=4.8

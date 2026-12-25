@@ -1,0 +1,44 @@
+# Python bytecode & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Native builds
+native/build/
+*.so
+*.a
+*.o
+
+# Local caches, benchmark downloads & media outputs
+public_bench/
+public_bench_results/
+*.nvbv
+*.nvsi
+*.nms
+*.nms3
+*.nref3
+*.npz
+*.pt
+*.pth
+*.mp4
+*.mkv
+*.flac
+*.avif
+*.jxl
+
+# Editor / local tooling state
+.vscode/
+.idea/
+.claude/
+*.swp
+*.swo
+*~
+.DS_Store
