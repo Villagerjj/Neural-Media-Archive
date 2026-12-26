@@ -27,7 +27,7 @@ Names the audio stage holds are not imgarc names: build and update pack with  im
 
 Paths live in ~/.config/nma/config.json. Pictures are coded by scripts/imgarc.py (lossless: PNG pixels + metadata,
 JPEG through JPEG XL's reversible recompression); every other file, video included, is stored as it is for now."""
-import argparse, collections, json, os, subprocess, sys
+import argparse, collections, json, os, stat, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(HERE); sys.path.insert(0, REPO)
 H = os.path.expanduser("~")
@@ -216,6 +216,12 @@ def cmd_build(c, a):
 def cmd_update(c, a):
     need_open(c); rc = 0
     if not c["sources"]: sys.exit("nothing to update: no folder was built yet (nma build SRC)")
+    offline = [s for s in c["sources"] if not os.path.isdir(s)]
+    if offline:
+        print("ERROR: offline or missing source root(s): %s" % ", ".join(offline), file=sys.stderr)
+        if a.prune:
+            print("prune aborted: refusing to prune while any source root is offline.", file=sys.stderr)
+        sys.exit(2)
     acf = audio_stage(c, prune=a.prune, yes=a.yes)
     aclaims = open(acf, encoding="utf-8", errors="surrogateescape").read().splitlines() if acf and os.path.exists(acf) else []
     vclaims = video_stage(c, c["sources"], audio_claims=aclaims)
@@ -223,6 +229,9 @@ def cmd_update(c, a):
     for src in c["sources"]:
         print("== %s" % src, flush=True); rc = max(rc, pack(c, src, cf))
     if a.prune:
+        if rc != 0 or any(not os.path.isdir(s) for s in c["sources"]):
+            print("prune aborted: source scan/pack had errors (rc=%d)." % rc, file=sys.stderr)
+            sys.exit(max(rc, 2))
         from nvc.imgarc import Archive
         ar = Archive(c["plain"]); gone = [p for p in ar.names if not any(os.path.lexists(os.path.join(s, p)) for s in c["sources"])]; ar.close()
         print("prune: %d names whose source file is gone" % len(gone))
@@ -233,27 +242,47 @@ def cmd_update(c, a):
 
 def cmd_export(c, a):
     need_open(c); os.makedirs(a.to, exist_ok=True); rc = 0
-    from nvc.nma import audio, video
-    from nvc.imgarc import Archive
-    st = audio.Store(c["plain"], c["cache"]); vs = video.VideoStore(c["plain"], c["cache"])
-    ar = Archive(c["plain"]) if os.path.exists(os.path.join(c["plain"], "FORMAT")) else None
+    from nvc.nma import mount as nma_mount
+    view = nma_mount.View(c["plain"], cache=c["cache"])
     try:
-        for p in a.paths:
-            p = p.strip("/"); out = os.path.join(a.to, os.path.basename(p))
+        dest_root = os.path.realpath(a.to)
+        for raw_p in a.paths:
+            rel = raw_p.strip("/")
+            if not rel or any(seg == ".." for seg in rel.split("/")):
+                print("%s: invalid export path" % raw_p); rc = 1; continue
+            out = os.path.realpath(os.path.join(dest_root, rel))
+            if out != dest_root and not out.startswith(dest_root + os.sep):
+                print("%s: path escapes export directory" % raw_p); rc = 1; continue
             try:
-                if ar is not None and p in ar.names:
-                    with open(out, "wb") as f: f.write(ar.export(p))
-                elif p in vs.maps:
-                    import shutil; shutil.copyfile(vs.built(p), out)
-                elif p in st.maps:
-                    import shutil; shutil.copyfile(st.built(p), out)
-                else:
-                    print("%s: no such name" % p); rc = 1; continue
-                print("%s -> %s" % (p, out))
+                st = view.getattr("/" + rel)
+                if not stat.S_ISREG(st["st_mode"]):
+                    print("%s: not a regular file" % rel); rc = 1; continue
+                fh = view.open("/" + rel, os.O_RDONLY)
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                tmp = out + ".%d.tmp" % os.getpid()
+                try:
+                    sz = st["st_size"]
+                    with open(tmp, "wb") as f:
+                        off = 0
+                        while off < sz:
+                            chunk = view.read("/" + rel, 1 << 20, off, fh)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            off += len(chunk)
+                        f.flush(); os.fsync(f.fileno())
+                    os.replace(tmp, out)
+                except Exception:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                    raise
+                finally:
+                    view.release("/" + rel, fh)
+                print("%s -> %s" % (rel, out))
             except Exception as e:                       # noqa: BLE001
-                print("%s: %s" % (p, e)); rc = 1
+                print("%s: %s" % (rel, e)); rc = 1
     finally:
-        if ar is not None: ar.close()
+        view.destroy("/")
     sys.exit(rc)
 
 

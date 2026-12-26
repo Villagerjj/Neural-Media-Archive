@@ -38,6 +38,7 @@ public_bench_results/
 .vscode/
 .idea/
 .claude/
+audit-*/
 *.swp
 *.swo
 *~

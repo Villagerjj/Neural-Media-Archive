@@ -879,7 +879,11 @@ class Archive:
                         except OSError as e:
                             R["source_unlistable"].append((p, e.strerror or str(e))); continue
                         if ty != "other" or self.settings_for(p)[0]["other"] == "keep": R["not_in_archive"].append(p)
-        R["ok"] = not (R["failures"] or R["journal"] or R["differs"] or R["damaged"] or R["not_in_archive"] or R["source_unlistable"])
+        conflicts = sorted(p for p in self.names if p in self.dirs())
+        R["conflicts"] = conflicts
+        R["integrity_ok"] = not (R["failures"] or R["journal"] or R["damaged"] or conflicts)
+        R["source_ok"] = not (R["differs"] or R["not_in_archive"] or R["source_unlistable"] or R["source_missing"] or R["source_changed"])
+        R["ok"] = R["integrity_ok"] and R["source_ok"]
         return R
 
     # ------------------------------------------------------------ stats (from the journal alone)

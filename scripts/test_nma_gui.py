@@ -88,7 +88,7 @@ def run_tests():
         # Switch profile to portable_phone -> enables 0.5x SR and triggers Edge-Device Warning!
         win._set_combo_data(win.cmb_profile, "portable_phone")
         assert win.chk_img_downscale_sr.isChecked()
-        assert win.cmb_vid_res.currentData() == "half_res_nref_sr"
+        assert win.cmb_vid_res.currentData() == "540p_cap"
         assert not win.banner_edge_warn.isHidden(), "Edge-device warning must show when 0.5x SR is enabled"
 
         # Switch back to hybrid_vault -> clears edge warning and keeps .nms audio enabled

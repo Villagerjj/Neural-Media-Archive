@@ -135,6 +135,7 @@ class ContainerStore:
         new_stored = 0
         dedup_hits = 0
         with zipfile.ZipFile(src_path, "r") as zf:
+            comment_b64 = zf.comment.hex() if zf.comment else ""
             for zi in zf.infolist():
                 if zi.is_dir():
                     members.append(dict(
@@ -142,7 +143,7 @@ class ContainerStore:
                         date_time=list(zi.date_time), external_attr=zi.external_attr,
                     ))
                     continue
-                raw = zf.read(zi.filename)
+                raw = zf.read(zi)
                 rec = self._put_member(zi.filename, raw)
                 if rec["deduped"]:
                     dedup_hits += 1
@@ -169,6 +170,7 @@ class ContainerStore:
             mtime_ns=st.st_mtime_ns,
             mode_bits=st.st_mode & 0o777,
             members=members,
+            comment_hex=comment_b64,
             new_stored_bytes=new_stored,
             dedup_hits=dedup_hits,
         )
@@ -186,6 +188,8 @@ class ContainerStore:
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         tmp = out_path + ".tmp"
         with zipfile.ZipFile(tmp, "w") as zf:
+            if m.get("comment_hex"):
+                zf.comment = bytes.fromhex(m["comment_hex"])
             for ent in m["members"]:
                 zi = zipfile.ZipInfo(ent["filename"], date_time=tuple(ent["date_time"]))
                 zi.compress_type = int(ent["compress_type"])

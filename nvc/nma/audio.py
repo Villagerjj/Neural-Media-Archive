@@ -673,14 +673,46 @@ class Store:
             provs[cp] = self.provider(psrc, self._tmp())
 
     def gc(self):
-        """remove objects no map references -> bytes freed"""
+        """Remove unreferenced audio objects across ALL audio/map/*.json descriptors (legacy + NMS).
+        Refuses to delete anything if any map file is unreadable (fail-closed)."""
         ref = set()
-        for m in self.maps.values(): ref.update(self.m_objects(m))
-        freed = 0; d = os.path.join(self.root, "obj")
+        # 1. All loaded legacy audio maps
+        for m in self.maps.values():
+            ref.update(self.m_objects(m))
+        # 2. Also scan ALL map files on disk (including format='nms' & transitive ref_obj_sha!)
+        map_dir = os.path.join(self.root, "map")
+        if os.path.isdir(map_dir):
+            for fn in sorted(os.listdir(map_dir)):
+                if not fn.endswith(".json"):
+                    continue
+                mp = os.path.join(map_dir, fn)
+                try:
+                    with open(mp, "r", encoding="utf-8") as fh:
+                        m = json.load(fh)
+                except (OSError, ValueError) as exc:
+                    raise RuntimeError(f"audio gc refused: unreadable map {fn}: {exc}") from exc
+                if m.get("format") == "nms":
+                    am = m.get("audio_mode")
+                    oext = m.get("obj_ext") or (
+                        "nms3" if am in ("nms3", "nms3_ref") else ("nms" if am == "nms_loop" else "flac")
+                    )
+                    if m.get("obj_sha"):
+                        ref.add(f"{m['obj_sha']}.{oext}")
+                    if m.get("ref_obj_sha"):
+                        rext = m.get("ref_obj_ext") or "flac"
+                        ref.add(f"{m['ref_obj_sha']}.{rext}")
+                else:
+                    ref.update(self.m_objects(m))
+        freed = 0
+        d = os.path.join(self.root, "obj")
+        if not os.path.isdir(d):
+            return 0
         for dp, _, fs in os.walk(d):
             for f in fs:
                 if f not in ref:
-                    q = os.path.join(dp, f); freed += os.path.getsize(q); os.unlink(q)
+                    q = os.path.join(dp, f)
+                    freed += os.path.getsize(q)
+                    os.unlink(q)
         return freed
 
     def objects(self):

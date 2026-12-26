@@ -109,7 +109,7 @@ AVIF_QS = [20, 30, 40, 50, 60, 70, 80, 90]
 AV1_CRFS = [18, 24, 30, 36, 42, 48, 54]
 
 # ---------------------------------------------------------------------------
-# Self-contained PSNR + SSIMULACRA 2 (libjxl opsin/XYB weights, OpenCV Gauss)
+# Self-contained PSNR + SSIMULACRA 2 (libjxl opsin/XYB weights + Gauss kernel)
 # ---------------------------------------------------------------------------
 _S2_C2 = np.float32(0.0009)
 _S2_B0 = np.float32(0.0037930732552754493)
@@ -121,6 +121,7 @@ _S2_M = np.array(
     ],
     dtype=np.float32,
 )
+# Official libjxl SSIMULACRA 2 weights (3 channels x 6 scales x 2 norms x 3 maps = 108).
 _S2_WEIGHTS = np.array(
     [
         0.0, 0.0007376606707406586, 0.0, 0.0, 0.0007793481682867309, 0.0,
@@ -130,28 +131,50 @@ _S2_WEIGHTS = np.array(
         0.0007289346991508072, 0.9677937080626833, 0.0, 0.00014003424285435884, 0.9981766977854967, 0.00031949755934435053,
         0.0004550992113792063, 0.0, 0.0, 0.0013648766163243398, 0.0, 0.0,
         0.0, 0.0, 0.0, 7.466890328078848, 0.0, 17.445833984131262,
-        0.0006235601634041466, 0.0, 0.0, 0.0, 6.683678146179332, 0.00037724407979611296,
-        1.027889937768264, 225.20515300849274, 0.0, 0.0, 19.213238186143016, 0.0011401524586618361,
-        0.001237755635509985, 176.39317598450694, 0.0, 0.0, 24.43300999870476, 0.28520802612117757,
-        0.0004485436923833408, 0.0, 0.0, 0.0, 34.77906344483772, 44.835625328877896,
+        0.0006235601634041466, 0.0, 0.0, 6.683678146179332, 0.00037724407979611296, 1.027889937768264,
+        225.20515300849274, 0.0, 0.0, 19.213238186143016, 0.0011401524586618361, 0.001237755635509985,
+        176.39317598450694, 0.0, 0.0, 24.43300999870476, 0.28520802612117757, 0.0004485436923833408,
+        0.0, 0.0, 0.0, 34.77906344483772, 44.835625328877896, 0.0,
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0008680556573291698, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0005313191874358747, 0.0, 0.00016533814161379112, 0.0,
-        0.0, 0.0, 0.0, 0.0, 0.0004179171803251336, 0.0017290828234722833,
-        0.0, 0.0020827005846636437, 0.0, 0.0, 8.826982764996862, 23.19243343998926,
-        0.0, 95.1080498811086, 0.9863978034400682, 0.9834382792465353, 0.0012286405048278493, 171.2667255897307,
-        0.9807858872435379, 0.0, 0.0, 0.0, 0.0005130064588990679, 0.0,
-        0.00010854057858411537,
+        0.0, 0.0008680556573291698, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0005313191874358747, 0.0, 0.00016533814161379112, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0004179171803251336, 0.0017290828234722833, 0.0,
+        0.0020827005846636437, 0.0, 0.0, 8.826982764996862, 23.19243343998926, 0.0,
+        95.1080498811086, 0.9863978034400682, 0.9834382792465353, 0.0012286405048278493, 171.2667255897307, 0.9807858872435379,
+        0.0, 0.0, 0.0, 0.0005130064588990679, 0.0, 0.00010854057858411537,
     ],
     dtype=np.float64,
 )
+assert len(_S2_WEIGHTS) == 108, f"Expected 108 SSIMULACRA 2 weights, got {len(_S2_WEIGHTS)}"
 _S2_LUT = np.arange(256, dtype=np.float64) / 255.0
 _S2_LUT = np.where(_S2_LUT <= 0.04045, _S2_LUT / 12.92, ((_S2_LUT + 0.055) / 1.055) ** 2.4).astype(np.float32)
-_S2_G32 = cv2.getGaussianKernel(11, 1.5).astype(np.float32)
+
+
+def _jxl_gauss_kernel(sigma: float = 1.5) -> np.ndarray:
+    """Exact 1D FIR impulse response of libjxl's CreateRecursiveGaussian(sigma) (Charalampidis 2016)."""
+    radius = int(round(3.2795 * sigma + 0.2546))
+    pi_div_2r = math.pi / (2.0 * radius)
+    omega = np.array([pi_div_2r, 3.0 * pi_div_2r, 5.0 * pi_div_2r], dtype=np.float64)
+    p = np.array([1.0 / math.tan(0.5 * omega[0]), -1.0 / math.tan(0.5 * omega[1]), 1.0 / math.tan(0.5 * omega[2])])
+    r = np.array([p[0] ** 2 / math.sin(omega[0]), -p[1] ** 2 / math.sin(omega[1]), p[2] ** 2 / math.sin(omega[2])])
+    rho = np.exp(-0.5 * sigma * sigma * omega * omega) / radius
+    d13 = p[0] * r[1] - r[0] * p[1]
+    d35 = p[1] * r[2] - r[1] * p[2]
+    d51 = p[2] * r[0] - r[2] * p[0]
+    a_mat = np.array([p, r, [d35 / d13, d51 / d13, 1.0]], dtype=np.float64)
+    gamma = np.array([1.0, radius * radius - sigma * sigma, (d35 / d13) * rho[0] + (d51 / d13) * rho[1] + rho[2]], dtype=np.float64)
+    beta = np.linalg.solve(a_mat, gamma)
+    ks = np.arange(-radius, radius + 1, dtype=np.float64)
+    ker = sum(b * np.cos(w * ks) for b, w in zip(beta, omega))
+    return ker.astype(np.float32).reshape(-1, 1)
+
+
+_S2_G32 = _jxl_gauss_kernel(1.5)
 
 
 def _s2_blur32(x: np.ndarray) -> np.ndarray:
-    return cv2.sepFilter2D(x, -1, _S2_G32, _S2_G32, borderType=cv2.BORDER_REFLECT_101)
+    # libjxl's FastGaussian zero-pads outside image bounds (BORDER_CONSTANT, value 0).
+    return cv2.sepFilter2D(x, -1, _S2_G32, _S2_G32, borderType=cv2.BORDER_CONSTANT)
 
 
 def _s2_xyb(lin: np.ndarray) -> np.ndarray:
@@ -171,20 +194,47 @@ def _s2_half(lin: np.ndarray) -> np.ndarray:
     return lin.reshape(h // 2, 2, w // 2, 2, 3).mean((1, 3), dtype=np.float32)
 
 
-class S2Ref:
-    """Reference side of SSIMULACRA 2 (precomputed once per original RGB frame)."""
+def _resolve_s2_cli(cli_bin: str | None = None) -> str | None:
+    cand = cli_bin if cli_bin is not None else os.environ.get("NMA_SSIMULACRA2_BIN", "").strip()
+    if not cand:
+        return None
+    resolved = shutil.which(cand) or (cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None)
+    if not resolved:
+        raise FileNotFoundError(f"SSIMULACRA 2 CLI binary not found or not executable: {cand}")
+    return resolved
 
-    def __init__(self, u8: np.ndarray):
+
+class S2Ref:
+    """Reference side of SSIMULACRA 2 (precomputed once per original RGB frame).
+
+    By default uses the fast in-process Python/OpenCV scorer (libjxl's 108 weights
+    and Charalampidis zero-padded Gaussian kernel). Set ``NMA_SSIMULACRA2_BIN`` or
+    pass ``cli_bin`` to delegate scoring directly to a pinned libjxl ``ssimulacra2``
+    CLI binary for exact reference parity.
+    """
+
+    def __init__(self, u8: np.ndarray, cli_bin: str | None = None):
+        self.cli_bin = _resolve_s2_cli(cli_bin)
+        self._ref_u8 = np.ascontiguousarray(u8, dtype=np.uint8) if self.cli_bin else None
         self.sc = []
-        lin = _S2_LUT[u8]
-        for _ in range(6):
-            if min(lin.shape[:2]) < 8:
-                break
-            x = _s2_xyb(lin)
-            self.sc.append((x, _s2_blur32(x), _s2_blur32(x * x)))
-            lin = _s2_half(lin)
+        if self.cli_bin is None:
+            lin = _S2_LUT[u8]
+            for _ in range(6):
+                if min(lin.shape[:2]) < 8:
+                    break
+                x = _s2_xyb(lin)
+                self.sc.append((x, _s2_blur32(x), _s2_blur32(x * x)))
+                lin = _s2_half(lin)
 
     def score(self, u8: np.ndarray) -> float:
+        if self.cli_bin is not None:
+            with tempfile.TemporaryDirectory(prefix="nma_s2_") as td:
+                p1 = os.path.join(td, "orig.png")
+                p2 = os.path.join(td, "dist.png")
+                Image.fromarray(self._ref_u8).save(p1, compress_level=0)
+                Image.fromarray(np.ascontiguousarray(u8, dtype=np.uint8)).save(p2, compress_level=0)
+                out = subprocess.check_output([self.cli_bin, p1, p2], text=True)
+                return float(out.strip().splitlines()[-1])
         lin = _S2_LUT[u8]
         ss, ed = [], []
         f8 = np.float64
@@ -2136,7 +2186,15 @@ def main() -> int:
         default="all",
         help="Comma-separated stages to run: img_ll,img_lossy,video,audio,containers,verify_py (default: all)",
     )
+    ap.add_argument(
+        "--ssimulacra2-bin",
+        default=os.environ.get("NMA_SSIMULACRA2_BIN", ""),
+        help="Optional path to reference libjxl ssimulacra2 CLI binary (overrides built-in Python S2 scorer)",
+    )
     args = ap.parse_args()
+
+    if args.ssimulacra2_bin:
+        os.environ["NMA_SSIMULACRA2_BIN"] = _resolve_s2_cli(args.ssimulacra2_bin) or ""
 
     corpus = Path(args.corpus).resolve()
     out = Path(args.out).resolve()
@@ -2166,6 +2224,7 @@ def main() -> int:
         "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "corpus_files": manifest["total_files"],
         "corpus_bytes": manifest["total_bytes"],
+        "s2_backend": os.environ.get("NMA_SSIMULACRA2_BIN") or "builtin_py_jxl_gauss",
         "set17_weights_bytes": SET17_WEIGHTS_BYTES,
         "workers": args.workers,
         "elapsed_sec": round(time.perf_counter() - t_start, 2),

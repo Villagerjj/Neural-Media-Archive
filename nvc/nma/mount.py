@@ -82,7 +82,8 @@ class View(mfusepy.Operations):
             self.log("archive (re)opened: %d names%s" % (len(a.names), "; " + "; ".join(a.notes) if a.notes else ""))
 
     def _p(self, path):
-        parts = [seg for seg in path.replace("\\", "/").split("/") if seg and seg != "."]
+        # Preserve literal backslashes on POSIX (only '/' is a path separator!)
+        parts = [seg for seg in path.split("/") if seg and seg != "."]
         if any(seg == ".." for seg in parts):
             raise mfusepy.FuseOSError(errno.EACCES)
         return "/".join(parts)
@@ -371,8 +372,8 @@ class View(mfusepy.Operations):
             if ent and ent["kind"] == "ov" and ent["fd"] is not None:
                 try:
                     os.fsync(ent["fd"])
-                except OSError:
-                    pass
+                except OSError as e:
+                    raise mfusepy.FuseOSError(e.errno or errno.EIO)
         return 0
 
     def fsync(self, path, datasync, fh):

@@ -522,6 +522,11 @@ def _encode_rgb(src_video, out_nvbv, cfg, provider_info, log, B, fr, meta):
             src_hints = h264seeds.extract_source_hints(src_video, max_frames=nf, target_wh=(meta["coded_w"], meta["coded_h"]))
         except Exception:
             src_hints = None
+    search_oracle = None
+    oracle_tau = float(cfg.get("video_search_oracle_tau", 0.72))
+    if src_hints is None and cfg.get("video_search_oracle") and speed != "exhaustive" and not use_xfile:
+        from nvc.nma import search_oracle as SO
+        search_oracle = SO.SearchOracle.load(cfg.get("video_search_oracle_path"))
     store = refstore.Store(
         ext_loader=(lambda k, s, f_idx: prov_frames[f_idx] if (k == refstore.LOAD_FILE and s == prov_sha and 0 <= f_idx < len(prov_frames)) else None)
         if use_xfile else None
@@ -643,9 +648,11 @@ def _encode_rgb(src_video, out_nvbv, cfg, provider_info, log, B, fr, meta):
                     fcfg["_skip_write"] = True
                     fcfg["_is_key"] = False
                     fcfg["_lev"] = lev
+                    n_e = len(src) if two else 1
                     if src_hints is not None and 0 <= disp < len(src_hints):
                         fcfg["_src_hints"] = src_hints[disp]
-                    n_e = len(src) if two else 1
+                    elif search_oracle is not None:
+                        fcfg["_src_hints"] = search_oracle.predict_hints(tg, src[:n_e], fst, lev, tau=oracle_tau)
                     shot0 = bchain.shot_of(keys, nf, disp)[0]
                     fcfg["ref"] = {
                         "show": not f["hidden"],

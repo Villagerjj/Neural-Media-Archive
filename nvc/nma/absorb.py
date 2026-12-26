@@ -138,13 +138,14 @@ def absorb_overlay(plain: str, cache: str = None, dry_run: bool = False, gc: boo
             pcm_md5 = HA.md5_bytes(raw_pcm)
             meta_blocks, meta_total_bytes, _ = nms._build_meta_blocks_json(hdr["preserved"])
 
-            if pcm_sha in nms.pcm_index:
-                o_sha, o_ext, flen = nms.pcm_index[pcm_sha]
+            pcm_key = (pcm_sha, sr, ch, bits, len(pcm))
+            if pcm_key in nms.pcm_index:
+                o_sha, o_ext, flen = nms.pcm_index[pcm_key]
                 if not flen:
                     f1 = HA.encode_packed_pcm_flac(raw_pcm, sr, ch, bits, level=1, strip=True)
                     flen = HA.parse_flac_bytes(f1)["frames_len"]
                 m = dict(
-                    version=2, format="nms", path=rel,
+                    version=3 if o_ext == "nms3" else 2, format="nms", path=rel,
                     size=nms._compute_rebuilt_size(meta_total_bytes, flen),
                     mtime_ns=st.st_mtime_ns, mode_bits=st.st_mode & 0o777, stored_bytes=0,
                     pcm_sha256=pcm_sha, pcm_md5=pcm_md5,
@@ -152,7 +153,10 @@ def absorb_overlay(plain: str, cache: str = None, dry_run: bool = False, gc: boo
                     audio_mode="pcm_ref", obj_sha=o_sha, obj_ext=o_ext, frames_len=flen,
                     meta_blocks=meta_blocks,
                 )
+                if o_sha in nms.obj_refs:
+                    m["ref_obj_sha"], m["ref_obj_ext"] = nms.obj_refs[o_sha]
                 nms._write_map(m)
+                nms._verify_rebuilt(rel, pcm_sha, hdr["preserved"], expected_si=si)
                 print(f"  [NMS dup  ] {rel} ({orig_sz/1e6:.2f} MB -> 0.00 MB exact PCM match)", flush=True)
             else:
                 orig_stripped = HA.strip_flac_bytes(orig_bytes)
@@ -189,6 +193,7 @@ def absorb_overlay(plain: str, cache: str = None, dry_run: bool = False, gc: boo
                     meta_blocks=meta_blocks,
                 )
                 nms._write_map(m)
+                nms._verify_rebuilt(rel, pcm_sha, hdr["preserved"], expected_si=si)
                 print(f"  [NMS {best_mode:4s}] {rel} ({orig_sz/1e6:.2f} -> {len(best_bytes)/1e6:.2f} MB, {100*len(best_bytes)/max(orig_sz,1):.1f}%)", flush=True)
             # Remove any stale imgarc entry with the same path and remove overlay file
             arc_rm = Archive(plain, write=True, cache=cache)
@@ -220,21 +225,39 @@ def absorb_overlay(plain: str, cache: str = None, dry_run: bool = False, gc: boo
 
     _clean_empty_dirs(ov_files)
 
-    # 4. Optional garbage collection of unreferenced audio objects
+    # 4. Optional garbage collection of unreferenced audio objects (scans BOTH NMS & legacy maps; fail-closed!)
     gc_freed = 0
     if gc:
-        nms.load()
+        from nvc.nma import audio as legacy_audio
+        legacy_store = legacy_audio.Store(plain, cache=cache)
         live_obj = set()
         live_art = set()
-        for m in nms.maps.values():
-            if m.get("obj_sha") and m.get("obj_ext"):
-                live_obj.add(f"{m['obj_sha']}.{m['obj_ext']}")
-            if m.get("ref_obj_sha") and m.get("ref_obj_ext"):
-                live_obj.add(f"{m['ref_obj_sha']}.{m['ref_obj_ext']}")
-            for blk in m.get("meta_blocks", []):
-                if "art_sha" in blk:
-                    ext = "pic.xz" if blk.get("art_xz") else "pic"
-                    live_art.add(f"{blk['art_sha']}.{ext}")
+        map_dir = os.path.join(plain, "audio", "map")
+        if os.path.isdir(map_dir):
+            for fn in sorted(os.listdir(map_dir)):
+                if not fn.endswith(".json"):
+                    continue
+                mp = os.path.join(map_dir, fn)
+                try:
+                    with open(mp, "r", encoding="utf-8") as fh:
+                        m = json.load(fh)
+                except (OSError, ValueError) as exc:
+                    raise RuntimeError(f"absorb gc refused: unreadable audio map {fn}: {exc}") from exc
+                if m.get("format") == "nms":
+                    am = m.get("audio_mode")
+                    oext = m.get("obj_ext") or (
+                        "nms3" if am in ("nms3", "nms3_ref") else ("nms" if am == "nms_loop" else "flac")
+                    )
+                    if m.get("obj_sha"):
+                        live_obj.add(f"{m['obj_sha']}.{oext}")
+                    if m.get("ref_obj_sha"):
+                        live_obj.add(f"{m['ref_obj_sha']}.{m.get('ref_obj_ext') or 'flac'}")
+                    for blk in m.get("meta_blocks", []):
+                        if "art_sha" in blk:
+                            ext = "pic.xz" if blk.get("art_xz") else "pic"
+                            live_art.add(f"{blk['art_sha']}.{ext}")
+                else:
+                    live_obj.update(legacy_store.m_objects(m))
         for sub, live in (("obj", live_obj), ("art", live_art)):
             d = os.path.join(plain, "audio", sub)
             if not os.path.isdir(d):

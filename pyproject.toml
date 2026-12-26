@@ -26,4 +26,4 @@ nma = "scripts.nma:main"
 nma-gui = "scripts.nma_gui:main"
 
 [tool.setuptools.packages.find]
-include = ["nvc*"]
+include = ["nvc*", "scripts*"]

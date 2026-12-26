@@ -1423,8 +1423,9 @@ class AudioNmsStore:
                             "nms3" if am in ("nms3", "nms3_ref") else ("nms" if am == "nms_loop" else "flac")
                         )
                         flen = m.get("frames_len")
-                        if psha not in self.pcm_index or am != "pcm_ref":
-                            self.pcm_index[psha] = (osha, oext, flen)
+                        pkey = (psha, m.get("sr"), m.get("ch"), m.get("bits"), m.get("total_samples"))
+                        if pkey not in self.pcm_index or am != "pcm_ref":
+                            self.pcm_index[pkey] = (osha, oext, flen)
                         if m.get("ref_obj_sha"):
                             self.obj_refs[osha] = (m["ref_obj_sha"], m.get("ref_obj_ext") or "flac")
                 except (OSError, ValueError, KeyError):
@@ -1557,8 +1558,9 @@ class AudioNmsStore:
         oext = m.get("obj_ext") or (
             "nms3" if am in ("nms3", "nms3_ref") else ("nms" if am == "nms_loop" else "flac")
         )
-        if m["pcm_sha256"] not in self.pcm_index or am != "pcm_ref":
-            self.pcm_index[m["pcm_sha256"]] = (m["obj_sha"], oext, m.get("frames_len"))
+        pkey = (m["pcm_sha256"], m.get("sr"), m.get("ch"), m.get("bits"), m.get("total_samples"))
+        if pkey not in self.pcm_index or am != "pcm_ref":
+            self.pcm_index[pkey] = (m["obj_sha"], oext, m.get("frames_len"))
         if m.get("ref_obj_sha"):
             self.obj_refs[m["obj_sha"]] = (m["ref_obj_sha"], m.get("ref_obj_ext") or "flac")
 
@@ -1579,9 +1581,10 @@ class AudioNmsStore:
 
         meta_blocks, meta_total_bytes, new_art_bytes = self._build_meta_blocks_json(hdr["preserved"])
 
-        # 1) Cross-track exact PCM deduplication check!
-        if pcm_sha in self.pcm_index:
-            obj_sha, obj_ext, frames_len = self.pcm_index[pcm_sha]
+        # 1) Cross-track exact PCM deduplication check (strictly typed by sr, ch, bits, total_samples!)
+        pcm_key = (pcm_sha, sr, ch, bits, total_samples)
+        if pcm_key in self.pcm_index:
+            obj_sha, obj_ext, frames_len = self.pcm_index[pcm_key]
             if frames_len is None:
                 if obj_ext == "flac":
                     frames_len = parse_flac_header_file(self.obj_path(obj_sha, "flac"))["frames_len"]
@@ -1611,9 +1614,7 @@ class AudioNmsStore:
             )
             if obj_sha in self.obj_refs:
                 m["ref_obj_sha"], m["ref_obj_ext"] = self.obj_refs[obj_sha]
-            self._write_map(m)
-            if verify:
-                self._verify_rebuilt(rel_path, pcm_sha, hdr["preserved"])
+            self._commit_map_verified(m, pcm_sha, hdr["preserved"], si, verify)
             return m
 
         # 2) Unique PCM track: pick best of stripped original FLAC vs FLAC -8 vs NAA0002 nms_loop
@@ -1643,13 +1644,11 @@ class AudioNmsStore:
             frames_len=res["frames_len"],
             meta_blocks=meta_blocks,
         )
-        self._write_map(m)
-        if verify:
-            self._verify_rebuilt(rel_path, pcm_sha, hdr["preserved"])
+        self._commit_map_verified(m, pcm_sha, hdr["preserved"], si, verify)
         return m
 
-    def _verify_rebuilt(self, rel_path: str, expected_pcm_sha: str, expected_preserved: list):
-        """Mandatory end-to-end rebuild verification: PCM SHA-256 + exact metadata blocks."""
+    def _verify_rebuilt(self, rel_path: str, expected_pcm_sha: str, expected_preserved: list, expected_si: dict | None = None):
+        """Mandatory end-to-end rebuild verification: STREAMINFO + PCM SHA-256 + exact metadata blocks."""
         tmp_dir = None
         fd, tmp = tempfile.mkstemp(prefix="nms_ver_", suffix=".flac", dir=tmp_dir)
         os.close(fd)
@@ -1657,17 +1656,49 @@ class AudioNmsStore:
             self.rebuild_to_file(rel_path, tmp, verify=True)
             rebuilt_sz = os.path.getsize(tmp)
             m = self.maps[rel_path]
-            if rebuilt_sz != m["size"]:
-                m["size"] = rebuilt_sz
-                self._write_map(m)
             _, raw_pcm, rhdr = decode_flac_file_pcm(tmp)
+            rsi = rhdr["streaminfo"]
+            if expected_si is not None:
+                for k in ("sr", "ch", "bits", "total_samples"):
+                    if rsi.get(k) != expected_si.get(k):
+                        raise RuntimeError(
+                            f"{rel_path}: rebuilt FLAC STREAMINFO {k} mismatch ({rsi.get(k)} != {expected_si.get(k)})!"
+                        )
             if sha256_bytes(raw_pcm) != expected_pcm_sha:
                 raise RuntimeError(f"{rel_path}: rebuilt FLAC PCM SHA-256 mismatch!")
             if rhdr["preserved"] != expected_preserved:
                 raise RuntimeError(f"{rel_path}: rebuilt FLAC metadata blocks differ from original!")
+            if rebuilt_sz != m["size"]:
+                m["size"] = rebuilt_sz
+                self._write_map(m)
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
+
+    def _commit_map_verified(self, m: dict, expected_pcm_sha: str, expected_preserved: list, expected_si: dict | None, verify: bool):
+        """Write map atomically and roll back to previous map on disk if final verification fails."""
+        rel_path = m["path"]
+        mp = self.map_path(rel_path)
+        prev_bytes = open(mp, "rb").read() if os.path.exists(mp) else None
+        prev_mem = self.maps.get(rel_path)
+        self._write_map(m)
+        if not verify:
+            return
+        try:
+            self._verify_rebuilt(rel_path, expected_pcm_sha, expected_preserved, expected_si=expected_si)
+        except Exception:
+            if prev_bytes is not None:
+                tmp = mp + f".{os.getpid()}.rb"
+                with open(tmp, "wb") as f:
+                    f.write(prev_bytes)
+                os.replace(tmp, mp)
+                if prev_mem is not None:
+                    self.maps[rel_path] = prev_mem
+            else:
+                if os.path.exists(mp):
+                    os.unlink(mp)
+                self.maps.pop(rel_path, None)
+            raise
 
     def _decode_obj_pcm(
         self,
@@ -1734,8 +1765,8 @@ class AudioNmsStore:
 
         meta_blocks, meta_total_bytes, _ = self._build_meta_blocks_json(hdr["preserved"])
 
-        # 1) Exact cross-track PCM dedup (0 bytes!)
-        if pcm_sha in self.pcm_index:
+        # 1) Exact cross-track PCM dedup (0 bytes!, strictly typed by sr, ch, bits, total_samples!)
+        if (pcm_sha, sr, ch, bits, total_samples) in self.pcm_index:
             return self.store_flac(rel_path, src_path, verify=verify)
 
         # 2) Compute baseline best stripped FLAC (-8 vs original stripped)
@@ -1762,7 +1793,8 @@ class AudioNmsStore:
                     "nms3" if rmap.get("audio_mode") in ("nms3", "nms3_ref")
                     else ("nms" if rmap.get("audio_mode") == "nms_loop" else "flac")
                 )
-            ref_pcm, _ = self._decode_obj_pcm(r_sha, r_ext, verify=verify)
+            p_ref_sha, p_ref_ext = self.obj_refs.get(r_sha, (None, None))
+            ref_pcm, _ = self._decode_obj_pcm(r_sha, r_ext, ref_obj_sha=p_ref_sha, ref_obj_ext=p_ref_ext, verify=verify)
             aln = detect_ref_alignment(ref_pcm, pcm, sr, bits, detect_warp=detect_warp)
             if aln is not None:
                 segs = [(
@@ -1855,9 +1887,7 @@ class AudioNmsStore:
         if best_ref_sha:
             m["ref_obj_sha"] = best_ref_sha
             m["ref_obj_ext"] = best_ref_ext
-        self._write_map(m)
-        if verify:
-            self._verify_rebuilt(rel_path, pcm_sha, hdr["preserved"])
+        self._commit_map_verified(m, pcm_sha, hdr["preserved"], si, verify)
         return m
 
     def rebuild_to_file(self, rel_path: str, out_path: str, verify: bool = True) -> int:
@@ -1895,8 +1925,16 @@ class AudioNmsStore:
 
     def cache_key(self, rel_path: str) -> str:
         m = self.maps[rel_path]
-        ph = hashlib.sha256(rel_path.encode("utf-8")).hexdigest()[:16]
-        return f"{ph}.{m['obj_sha'][:16]}.flac"
+        sig_payload = json.dumps(
+            [
+                rel_path, m.get("obj_sha"), m.get("ref_obj_sha"),
+                m.get("sr"), m.get("ch"), m.get("bits"), m.get("total_samples"),
+                m.get("meta_blocks", []),
+            ],
+            sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")
+        kh = hashlib.sha256(sig_payload).hexdigest()[:24]
+        return f"{kh}.flac"
 
     def built(self, rel_path: str) -> str:
         m = self.maps[rel_path]
@@ -2048,15 +2086,16 @@ class AudioNmsStore:
                             seen_arts.add(asha)
                             stats["stored_art_bytes"] += os.path.getsize(self.art_path(asha, blk["art_xz"]))
 
-                if res["pcm_sha256"] in self.pcm_index:
+                res_pkey = (res["pcm_sha256"], res["sr"], res["ch"], res["bits"], res["total_samples"])
+                if res_pkey in self.pcm_index:
                     # Caught duplicate with unset MD5 or already present in store
                     if os.path.exists(res["tmp_obj"]):
                         os.unlink(res["tmp_obj"])
-                    obj_sha, obj_ext, frames_len = self.pcm_index[res["pcm_sha256"]]
+                    obj_sha, obj_ext, frames_len = self.pcm_index[res_pkey]
                     if frames_len is None:
                         frames_len = res["frames_len"]
                     m = dict(
-                        version=2, format="nms", path=rel,
+                        version=3 if obj_ext == "nms3" else 2, format="nms", path=rel,
                         size=self._compute_rebuilt_size(meta_total_bytes, frames_len),
                         mtime_ns=res["mtime_ns"], mode_bits=res["mode_bits"], stored_bytes=0,
                         pcm_sha256=res["pcm_sha256"], pcm_md5=res["pcm_md5"],
@@ -2064,6 +2103,8 @@ class AudioNmsStore:
                         audio_mode="pcm_ref", obj_sha=obj_sha, obj_ext=obj_ext, frames_len=frames_len,
                         meta_blocks=meta_blocks,
                     )
+                    if obj_sha in self.obj_refs:
+                        m["ref_obj_sha"], m["ref_obj_ext"] = self.obj_refs[obj_sha]
                     self._write_map(m)
                     stats["pcm_ref_count"] += 1
                     stats["pcm_ref_saved_bytes"] += res["obj_size"]
@@ -2090,7 +2131,10 @@ class AudioNmsStore:
                         stats["flac_frames_count"] += 1
 
                 if verify:
-                    self._verify_rebuilt(rel, res["pcm_sha256"], res["preserved"])
+                    self._verify_rebuilt(
+                        rel, res["pcm_sha256"], res["preserved"],
+                        expected_si=dict(sr=res["sr"], ch=res["ch"], bits=res["bits"], total_samples=res["total_samples"]),
+                    )
                 stats["tracks"] += 1
                 if log:
                     log(

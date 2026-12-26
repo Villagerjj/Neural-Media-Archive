@@ -42,52 +42,56 @@ EDGE_DEJPEG_WARNING = (
 
 PROFILES = {
     "hybrid_vault": dict(
-        label="Hybrid Vault (Recommended — Bit-Exact .nml Images + Set 17 .nmb Videos)",
-        description="Bit-exact lossless .nml images + Set 17 SNN-Coeff .nmb videos (All-Rounder) + .nmp Krita dedup. ~59% of AV1+AVIF, DroidFS nma5 ready.",
+        label="Hybrid Vault (Recommended — Bit-Exact .nml Images + Set 19 .nmb Videos)",
+        description="Bit-exact lossless .nml images + Set 19 SNN-Coeff Tiny .nmb videos (2.82× faster ARM64 decode) + .nms v3 audio + .nmp Krita dedup. DroidFS NMA ready.",
         overrides=dict(
             image_mode="lossless", img_preset="balanced", img_chain=1, img_cross_folder=True,
             img_effort=7, img_downscale_sr=False, img_dejpeg_decode=False,
             video_mode="unified_blk", video_quality="economy", video_step=27.25,
-            video_speed="evolved_turbo", video_resolution="native", video_source_hints=True,
+            video_speed="evolved_turbo_fast", video_resolution="native", video_source_hints=True,
             video_delta_dedup=True, video_cross_file_refs=True, video_auto_mode=True,
-            shared_model_enabled=True, shared_pnet_id=17,
+            video_nref3_sr=False,
+            shared_model_enabled=True, shared_pnet_id=19,
             nms_enabled=True, nms_album_art_dedup=True, nms_loop_dedup=True, nms_cross_track_dedup=True,
             unpack_kra=True, audio_enabled=False,
         ),
     ),
     "lossless_master": dict(
-        label="Lossless Master (100% Bit-Exact .nml + .nms + Pass-Through MP4)",
-        description="Zero generation loss on anything: bit-exact .nml images, .nms Hi-Fi lossless FLACs with deduplicated album art, and exact SHA-256 MP4 dedup.",
+        label="Lossless Master (100% Bit-Exact .nml + .nms v3 + Pass-Through MP4)",
+        description="Zero generation loss on anything: bit-exact .nml images, .nms v3 Hi-Fi lossless FLACs with deduplicated album art, and exact SHA-256 MP4 dedup.",
         overrides=dict(
             image_mode="lossless", img_preset="balanced", img_chain=1, img_cross_folder=True,
             img_effort=7, img_downscale_sr=False, img_dejpeg_decode=False,
             video_mode="passthrough", video_resolution="native", video_delta_dedup=True,
+            video_nref3_sr=False,
             nms_enabled=True, nms_album_art_dedup=True, nms_loop_dedup=True, nms_cross_track_dedup=True,
             unpack_kra=True, audio_enabled=False,
         ),
     ),
     "hifi_music": dict(
-        label="Hi-Fi Music Archive (.nms Bit-Exact Audio + Deduplicated Album Art)",
-        description="Purpose-built for FLAC/OST collections: bit-exact PCM, intra-track BGM loop dedup, cross-track master dedup, and 100% preserved & deduplicated album art.",
+        label="Hi-Fi Music Archive (.nms v3 Bit-Exact Audio + Deduplicated Album Art)",
+        description="Purpose-built for FLAC/OST collections: pure-C11 .nms v3 bit-exact PCM (beats FLAC-8 & WavPack), intra-track BGM loops, stem/warp dedup, and deduplicated album art.",
         overrides=dict(
             image_mode="lossless", img_preset="balanced", img_downscale_sr=False, img_dejpeg_decode=False,
             video_mode="unified_blk", video_quality="economy", video_step=27.25,
-            video_speed="evolved_turbo", video_resolution="native", video_source_hints=True,
-            shared_model_enabled=True, shared_pnet_id=17,
+            video_speed="evolved_turbo_fast", video_resolution="native", video_source_hints=True,
+            video_nref3_sr=False,
+            shared_model_enabled=True, shared_pnet_id=19,
             nms_enabled=True, nms_album_art_dedup=True, nms_loop_dedup=True, nms_cross_track_dedup=True,
             unpack_kra=True, audio_enabled=False,
         ),
     ),
     "portable_phone": dict(
-        label="Portable / Smallest (.nmb + 0.5× NRef v2 SR on HD Orphans & Videos)",
-        description="Maximum space savings for portable copies (~6–20% of raw): uses 0.5× storage + NRef v2 2× upscaling on HD orphaned images and 1080p+ videos.",
+        label="Portable / Smallest (540p Set 19 .nmb + 14 KB NRef v3 RE2 2× SR)",
+        description="Maximum space savings for portable copies (~6–20% of raw): stores 1080p video at 540p + 14 KB pure-integer NRef v3 W4A8 + RE2-Interlace (38.8–59 fps on SD695!).",
         overrides=dict(
             image_mode="unified_lossy", img_downscale_sr=True, img_sr_scope="orphans_hd", img_sr_min_px=1200,
             img_dejpeg_decode=False,
-            video_mode="unified_blk", video_quality="economy", video_step=27.25,
-            video_speed="evolved_turbo", video_resolution="half_res_nref_sr", video_sr_min_h=1080,
+            video_mode="unified_blk", video_quality="economy", video_step=22.0,
+            video_speed="evolved_turbo_fast", video_resolution="540p_cap", video_sr_min_h=1080,
+            video_nref3_sr=True, video_sr_model="nref3/nref3_dualmoe32.nref3",
             video_source_hints=True, video_delta_dedup=True, video_cross_file_refs=True,
-            shared_model_enabled=True, shared_pnet_id=17,
+            shared_model_enabled=True, shared_pnet_id=19,
             nms_enabled=True, nms_album_art_dedup=True, nms_loop_dedup=True, nms_cross_track_dedup=True,
             unpack_kra=True, audio_enabled=False,
         ),
@@ -137,11 +141,14 @@ DEFAULT = dict(
     video_delta_dedup=True,         # SHA-256 whole-file + remux-twin + variant-pair delta dedup
     video_cross_file_refs=True,     # allow cross-file / variant-pair reference slots
     video_source_hints=True,        # reuse source codec (H.264/HEVC/VP9/AV1) SKIP/partition hints to speed up .nmb encoding
-    video_resolution="native",      # "native" | "720p_upscale_1080p" | "half_res_nref_sr"
-    video_sr_min_h=1080,            # minimum source height (px) for 0.5x + NRef v2 SR
+    video_resolution="native",      # "native" | "720p_upscale_1080p" | "540p_cap" | "half_res_nref_sr"
+    video_sr_min_h=1080,            # minimum source height (px) for 0.5x + NRef SR
+    video_nref3_sr=False,           # enable 14 KB pure-integer NRef v3 W4A8 + RE2-Interlace 2x SR on decode
+    video_sr_model="nref3/nref3_dualmoe32.nref3",
+    video_search_oracle=False,      # optional encoder-side Neural Search Oracle (0 decoder cost)
     # Shared neural models (joint image + video)
-    shared_model_enabled=True,      # use shared Vault-trained prediction + spiking probability models
-    shared_pnet_id=17,              # unified image+video SNN-PNet + SNN-Coeff (17 = 367.8 KB, -7.1..-10.4% lossless; 16 = 180.4 KB decisions-only; 0 = off)
+    shared_model_enabled=True,      # use shared prediction + spiking probability models
+    shared_pnet_id=19,              # Set 19 SNN-Coeff Tiny (82.3 KB coef / 262.7 KB total, 2.82x faster ARM64; Set 17 = 367.8 KB; 0 = off)
     shared_model_id="",             # NRef prediction network registry id or "" for off/auto
     per_folder_lora=False,          # per-folder LoRA adapters (stored as cargo sync class)
     # Compound containers & non-media files (.nmp)

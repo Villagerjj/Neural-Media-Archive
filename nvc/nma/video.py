@@ -742,8 +742,9 @@ class VideoStore:
         # Bundle self-contained libblkdec runtime assets once into <plain>/models/ (provider class)
         from nvc.nma import models as M
         ms = M.ModelStore(self.plain)
-        pid = int(info.get("meta", {}).get("pnet_id", cfg.get("shared_pnet_id", 17)) or 17)
-        if "pnet/registry.json" not in ms.entries or pid in (18, 19):
+        pid = int(info.get("meta", {}).get("pnet_id", cfg.get("shared_pnet_id", 17)) or 0)
+        need_coef = {17: "pnet/nets/uni_coef_snn1.int.npz", 18: "pnet/nets/uni_coef_snn18.int.npz", 19: "pnet/nets/uni_coef_snn19_tiny.int.npz"}.get(pid)
+        if "pnet/registry.json" not in ms.entries or (need_coef and need_coef not in ms.entries):
             ms.bundle_blk_runtime_assets(blk_root, pnet_id=pid, asset_root=cfg.get('blk_asset_root'))
         m = dict(
             version=1,
@@ -820,7 +821,8 @@ class VideoStore:
             from nvc.nma import unified_codec as UC
 
             obj = self._obj_path(m["nvbv_sha"], "nvbv")
-            blk_root = m.get("blk_root") or UC.default_blk_root()
+            cand_root = m.get("blk_root")
+            blk_root = cand_root if (cand_root and os.path.isdir(os.path.join(cand_root, "code", "blk"))) else UC.default_blk_root()
             UC.decode_nvbv_to_mp4(obj, tmp, blk_root, ext_loader=self._make_ext_loader(blk_root))
         else:
             raise RuntimeError(f"unsupported video map mode {m['mode']!r}")

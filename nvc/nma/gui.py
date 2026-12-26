@@ -677,6 +677,7 @@ class NmaMainWindow(QMainWindow):
         res_row = QHBoxLayout()
         self.cmb_vid_res = QComboBox()
         self.cmb_vid_res.addItem("Native source resolution (best clarity & phone decode speed)", "native")
+        self.cmb_vid_res.addItem("Store 1080p at 540p + 14 KB NRef v3 W4A8 RE2 2× SR (mobile-fast 38.8–59 fps)", "540p_cap")
         self.cmb_vid_res.addItem("Store HD clips at 0.5× res, 2× super-resolve with NRef v2 on decode (4× fewer pixels; edge-heavy)", "half_res_nref_sr")
         self.cmb_vid_res.addItem("Store 1080p at 720p, upscale back to 1080p at decode (edge-heavy)", "720p_upscale_1080p")
         self.cmb_vid_res.currentIndexChanged.connect(self._on_setting_changed)
